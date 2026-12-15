@@ -1,0 +1,8 @@
+numpy>=2.0
+pandas>=2.2
+matplotlib>=3.9
+scikit-learn>=1.6
+shap>=0.49
+ipykernel>=6.29
+nbconvert>=7.16
+anthropic>=2.0  # opcional: explicación en lenguaje natural con Claude
