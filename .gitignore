@@ -1,7 +1,7 @@
 .venv/
 __pycache__/
 .ipynb_checkpoints/
-# Datos de Kaggle: se descargan aparte (train.csv pesa ~120 MB, más que el límite de GitHub)
+# Datos locales: no publicar sin autorización
 data/*.csv
 data/*.zip
 *.docx
