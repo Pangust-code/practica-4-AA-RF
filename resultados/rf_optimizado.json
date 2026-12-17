@@ -1,0 +1,11 @@
+{
+  "params": {
+    "n_estimators": 10,
+    "max_depth": 6,
+    "criterion": "entropy",
+    "class_weight": "balanced",
+    "random_state": 42
+  },
+  "f1_cv": 0.682753406471287,
+  "f1_prueba": 0.7468123861566485
+}
