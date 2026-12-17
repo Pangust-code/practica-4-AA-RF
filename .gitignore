@@ -7,3 +7,4 @@ data/*.zip
 *.docx
 mlruns/
 resultados/DatasetTransformado.csv
+.vscode/
