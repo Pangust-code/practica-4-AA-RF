@@ -46,106 +46,87 @@ A mayor IG, mejor separa la división.
 
 ---
 
-## 2. `comun.py` · Código compartido por las partes 2 y 3
+## 2. Parte 2 · Fine-tuning y comparación (`parte2_finetuning_comparacion.ipynb`)
 
-Carga los datos, construye las variables y hace la validación. Está en un archivo aparte para que ambas partes usen exactamente lo mismo.
+El cuaderno sigue la misma estructura por fases que el cuaderno de referencia del docente (Random Forest para aprobación de créditos).
 
-| Función | Qué hace |
-|---|---|
-| `cargar_datos()` | Lee y une los CSV; comprueba que no haya duplicados ni vacíos. |
-| `preparar(ventas, corte)` | Crea las 20 variables y la clase. La media y el umbral se calculan solo con fechas anteriores al corte. |
-| `division_final(ventas)` | Entrenamiento: oct-2025 a jun-2026 (2450 filas). Prueba: jul–sep 2026 (920 filas). |
-| `pliegues_temporales(ventas)` | 5 pliegues de validación en orden de fecha; en cada uno se recalculan media y umbral. |
-| `evaluar_cv(modelo, pliegues)` | Entrena en cada pliegue y devuelve el F1 de la clase Alta. |
+### Fase 1 · Preparación de datos
 
-### Las 20 variables predictoras
-
-Todas usan solo información anterior al día predicho. El sufijo `_rel` significa "dividido por la venta media del producto": 1 es una venta normal y 1,3 es un 30 % más.
+1. **Carga:** lee los dos CSV y une a cada venta la unidad del producto.
+2. **Variable de salida `DEMANDA_ALTA`:** vale 1 si la venta supera el percentil 75 del producto y 0 si no. El umbral se calcula solo con los meses de entrenamiento (antes de julio de 2026).
+3. **20 variables predictoras:** todas usan solo días anteriores. `shift(1)` significa "el valor de ayer". El sufijo `_rel` indica que el valor está dividido por la venta media del producto: 1 es una venta normal y 1,3 es un 30 % más.
 
 | Grupo | Variables |
 |---|---|
 | Calendario (5) | día de la semana, fin de semana, feriado de Ecuador, día del mes, días para fin de mes |
 | Ventas pasadas (5) | venta de ayer, de hace 2, 3, 7 y 14 días |
-| Ventanas (8) | medias de 3, 7, 14 y 28 días; desviación y máximo de 7 días; tendencia (media 7 / media 28); media del mismo día de la semana en las 4 semanas previas |
+| Promedios (8) | medias de 3, 7, 14 y 28 días; variabilidad y máximo de 7 días; tendencia; media del mismo día de la semana en las 4 semanas previas |
 | Otras (2) | stock de ayer; si el producto se vende por kg |
 
-### Columnas excluidas
+**Columnas excluidas:**
+- `product_id` y `nombre`: son identificadores.
+- `stock_actual` y `fecha_expiracion`: son datos posteriores al periodo y causarían fuga de información.
+- **Mes:** el modelo nunca vería julio, agosto ni septiembre durante el entrenamiento.
 
-- **`product_id` y `nombre`:** son identificadores, no aportan información numérica.
-- **`stock_actual` y `fecha_expiracion`:** son una foto posterior al periodo; usarlas sería usar información del futuro.
-- **Mes:** el entrenamiento llega a junio y la prueba es julio–septiembre, así que el modelo nunca vería esos meses. Este era un error del cuaderno anterior.
+4. **Partición por fecha:** a diferencia del cuaderno de referencia, no se usa `train_test_split` aleatorio, porque metería días futuros en el entrenamiento.
+   - **Entrenamiento:** octubre–junio, 2450 filas.
+   - **Prueba:** julio–septiembre, 920 filas.
 
-### Cómo se evita la fuga de información
+### Fase 2 · Modelo base
 
-- La prueba (jul–sep) se usa **una sola vez**, al final.
-- La validación cruzada es temporal: cada pliegue entrena con el pasado y valida con el bloque siguiente.
-- En cada pliegue, la media y el umbral de Alta se recalculan solo con sus fechas de entrenamiento.
+Random Forest con 10 árboles y profundidad 5. En prueba: accuracy 0,849 y F1 0,704.
 
----
+**Por qué F1 y no accuracy:** la clase Alta es solo ≈ 25 % de los días. Un modelo que siempre dijera "Normal" ya tendría 75 % de accuracy.
 
-## 3. Parte 2 · Fine-tuning y comparación (`parte2_finetuning_comparacion.ipynb`)
+### Fase 3 · Fine-tuning
 
-### Experimento 1 · Criterio y balanceo
+- **Validación cruzada:** `TimeSeriesSplit` con 5 pliegues. Cada pliegue entrena con fechas pasadas y valida con las siguientes, siempre dentro de octubre–junio.
+- **Balanceo:** `class_weight="balanced"` sube el F1 de validación de 0,643 a 0,687, por eso se mantiene.
+- **GridSearchCV:**
+  - árboles: 3, 5, 10, 20, 50, 100, 150 y 200;
+  - profundidad: 2, 3, 4, 6, 8, 10, 12 y sin límite;
+  - criterio: Gini o entropía;
+  - en total, 128 combinaciones.
+- **Heatmap:** uno por criterio. El eje X es el número de árboles, el eje Y la profundidad y cada celda el F1.
+  - El recuadro negro marca el mejor resultado: 150 árboles, profundidad 12, entropía, F1 = 0,702.
+  - El recuadro rojo marca la configuración elegida.
+- **Regla de selección:** si una configuración con menos árboles queda a menos de 0,01 del mejor F1, se elige la de menos árboles.
+  - **Elegida:** 10 árboles, profundidad 8, Gini, F1 = 0,701.
+  - **Costo:** entrena en 0,13 s, frente a 2,0 s del mejor; es unas 16 veces más rápida con el mismo F1.
+- **MLflow:** las 128 combinaciones quedan registradas con sus parámetros y su F1. Se guardan en `mlruns/`, que no se sube a GitHub.
+- **Modelo final:** se entrena con todo octubre–junio y se guarda en `resultados/modeloRandomForest.pickle`.
 
-Se probó Gini frente a entropía y pesos iguales frente a `class_weight='balanced'`. El balanceo da más peso a la clase Alta, que es solo ≈ 25 % de los días. **Ganó entropía con balanceo**, y esa combinación se fijó para el experimento 2.
+### Fase 4 · Comparación de modelos
 
-### Experimento 2 · Número de árboles × profundidad
+SVM y red neuronal usan un `Pipeline` con `StandardScaler`, porque necesitan las variables en la misma escala. Se optimizan con la misma validación y se evalúan con el mismo conjunto de prueba.
 
-- **Combinaciones:** árboles 3, 5, 10, 20, 50, 100, 150 y 200 × profundidades 2, 3, 4, 6, 8, 10, 12 y sin límite = 64 combinaciones.
-- **Entrenamientos:** cada combinación se evalúa en los 5 pliegues, en total 320 entrenamientos.
-- **Métrica:** F1 de la clase Alta, que equilibra no dar falsas alarmas (precision) y no perder días altos (recall).
+| Modelo | Accuracy | Precision | Recall | F1 |
+|---|---|---|---|---|
+| Random Forest | 0,855 | 0,736 | 0,773 | 0,754 |
+| **SVM** | **0,858** | 0,740 | **0,777** | **0,758** |
+| Red neuronal | 0,833 | **0,743** | 0,636 | 0,686 |
 
-**Heatmap** (eje X: árboles; eje Y: profundidad; celdas: F1):
-- Más árboles mejoran hasta unos 20–50; después el F1 ya no cambia.
-- Los árboles muy profundos empeoran porque memorizan el entrenamiento (sobreajuste).
-
-### Regla de selección
-
-- **Mejor F1:** 100 árboles con profundidad 2 (F1 = 0,6995).
-- **Problema:** con solo 5 pliegues, diferencias pequeñas son ruido.
-- **Equivalencia:** una configuración es equivalente si su diferencia con la mejor, comparada pliegue a pliegue, no supera el error estándar.
-- **Desempate:** entre las equivalentes se elige la de **menos árboles**, porque es la más barata.
-- **Elegida: 10 árboles, profundidad 6** (F1 de validación = 0,683; F1 de prueba = 0,747). Un segundo gráfico muestra F1 y tiempo frente al número de árboles para justificarlo.
-
-### MLflow
-
-Cada configuración se registra como un *run* con sus parámetros, el F1 de cada pliegue, el F1 medio, la desviación y el tiempo. El cuaderno muestra la tabla de registros como evidencia. Los datos se guardan en `mlruns/`, que no se sube a GitHub.
-
-### Comparación de modelos
-
-SVM y red neuronal (MLP) se ajustan con la misma validación y la misma métrica; los tres modelos se evalúan en el mismo conjunto de prueba.
-
-| Modelo | F1 en prueba |
-|---|---|
-| **SVM** | **0,752** |
-| Random Forest | 0,747 |
-| Red neuronal | 0,701 |
-
-La tabla del cuaderno incluye Accuracy, Precision y Recall, con el mejor valor de cada columna resaltado, además de matrices de confusión. Los parámetros del Random Forest se guardan en `resultados/rf_optimizado.json` para la parte 3.
-
-**Conclusión:** el SVM gana por muy poco; el Random Forest queda prácticamente igual usando solo 10 árboles.
+**Conclusión:** el SVM gana por muy poco (0,004 de F1); el Random Forest queda prácticamente igual usando solo 10 árboles.
 
 ---
 
-## 4. Parte 3 · Interpretabilidad (`parte3_interpretabilidad.ipynb`)
+## 3. Parte 3 · Interpretabilidad (`parte3_interpretabilidad.ipynb`)
 
-1. **Reconstrucción del modelo.** Lee el JSON de la parte 2, reentrena el Random Forest con la misma semilla y comprueba que el F1 sea idéntico (0,747). Esto demuestra que es reproducible.
-2. **Variables.** Una tabla indica qué columna original se usa, cuál se excluye y por qué. Otra describe las 20 variables predictoras.
-3. **Importancia.** Barras horizontales con las 20 variables ordenadas de mayor a menor, con su score y un color por grupo.
-   - **Score MDI:** cuánto reduce la impureza cada variable dentro del bosque; los scores suman 1.
-   - **Top 3:** `dia_semana` (0,2260), `media_mismo_dia_rel` (0,2078) y `fin_de_semana` (0,1174).
-   - **Contraste:** la importancia por permutación (cuánto cae el F1 al desordenar la variable) confirma que `dia_semana` es la primera.
-4. **Un árbol del bosque.** Se dibuja el árbol 0. Cada nodo muestra la condición (p. ej. `fin_de_semana ≤ 0.5`), la impureza, las muestras y la clase predicha. La raíz separa días entre semana de fines de semana.
-5. **Dos predicciones.** Son el primer día de prueba predicho como Alta y el primero predicho como Normal; la regla es fija, no se eligen casos favorables. Para cada uno se muestran los datos de entrada, la clase real, la clase predicha y la probabilidad.
-   - **Caso 1 (sábado):** se predijo Alta y fue Normal, un falso positivo.
-   - **Caso 2 (miércoles):** se predijo Normal y fue Normal, un acierto.
-   - **SHAP:** muestra qué variables empujaron cada decisión. En el sábado, `dia_semana` y `fin_de_semana` subieron la probabilidad de Alta; en el miércoles la bajaron.
+- **Fase 1 · Carga:** carga el modelo guardado (pickle) y el dataset que generó la parte 2, y comprueba el F1 en prueba (0,754).
+- **Fase 2 · Variables:** son 20 predictoras, cada una con su descripción.
+- **Fase 3 · Importancia:** barras horizontales con el score de cada variable, ordenadas de mayor a menor. El score indica cuánto reduce la impureza la variable en el bosque; todos suman 1.
+  - **Top 3:** `dia_semana` (0,2965), `fin_de_semana` (0,1480) y `media_mismo_dia_rel` (0,0717).
+- **Fase 4 · Árbol:** se dibuja el primer árbol del bosque, con sus 3 primeros niveles. Cada nodo muestra la condición de división, la impureza, las muestras y la clase predicha.
+- **Fase 5 · Predicciones:** la función `predecirDemanda(producto, fecha)` imprime los datos de entrada, la clase predicha, la probabilidad y la clase real. Es la misma idea que `predecirNuevoCliente` del cuaderno de referencia.
+  - **Caso 1 · Pan de Molde, sábado 04-07-2026:** predicción ALTA con probabilidad 0,801; la venta real fue NORMAL (44). Es un falso positivo.
+  - **Caso 2 · Pan de Molde, miércoles 01-07-2026:** predicción NORMAL con probabilidad de Alta 0,013; la venta real fue NORMAL (42). Es un acierto.
+  - **SHAP:** muestra qué variables subieron (rojo) o bajaron (azul) la probabilidad en cada caso. En el sábado pesan `dia_semana` y `fin_de_semana`.
 
-**Conclusión:** el modelo decide sobre todo por el **día de la semana** y por **cuánto se vendió ese mismo día en semanas anteriores**.
+**Conclusión:** el modelo decide sobre todo por el **día de la semana** y por las **ventas de ese mismo día en semanas anteriores**.
 
 ---
 
-## 5. Archivos del proyecto
+## 4. Archivos del proyecto
 
 | Archivo | Para qué |
 |---|---|
@@ -154,19 +135,18 @@ La tabla del cuaderno incluye Accuracy, Precision y Recall, con el mejor valor d
 | `parte3_interpretabilidad.ipynb` | Parte 3 ejecutada |
 | `informe_practica4.pdf` | Documento final: las tres partes, sin código |
 | `parteN_*.pdf` | PDF de cada parte |
-| `comun.py` | Datos, variables y validación compartidos |
-| `figuras/` | 9 figuras (prefijos p1_, p2_, p3_) |
-| `resultados/` | Modelo elegido (JSON) y comparación de modelos (CSV) |
+| `figuras/` | 7 figuras (prefijos p1_, p2_, p3_) |
+| `resultados/` | Modelo optimizado (pickle) y comparación de modelos (CSV) |
 
 **Orden de ejecución:** la parte 1 es independiente; la parte 2 debe ejecutarse antes que la 3.
 
 ---
 
-## 6. Preguntas probables en la exposición
+## 5. Preguntas probables en la exposición
 
 - **¿Por qué validación temporal y no aleatoria?** Mezclar fechas permitiría entrenar con el futuro para predecir el pasado, y el resultado saldría optimista.
 - **¿Por qué F1 y no accuracy?** La clase Alta es solo el 25 %. Un modelo que siempre dijera "Normal" tendría 75 % de accuracy sin servir para nada.
-- **¿Por qué 10 árboles y no 200?** Con 200 el F1 no mejora más allá del ruido entre pliegues, y el entrenamiento cuesta más.
-- **¿Por qué gana el SVM si la práctica es de Random Forest?** La diferencia es de 0,005 de F1, prácticamente igual. Se reporta tal cual porque no se deben maquillar los resultados.
+- **¿Por qué 10 árboles y no 200?** Con 10 árboles el F1 (0,701) queda a menos de 0,01 del mejor (0,702, con 150 árboles), y entrenar es unas 16 veces más rápido.
+- **¿Por qué gana el SVM si la práctica es de Random Forest?** La diferencia es de 0,004 de F1, prácticamente igual. Se reporta tal cual porque no se deben maquillar los resultados.
 - **¿La importancia indica causalidad?** No. Indica qué variables usa el modelo, no qué provoca las ventas.
 - **¿Por qué el caso 1 es un error?** Los casos se eligen con una regla fija. Explicar una predicción no garantiza que sea correcta, y mostrar el error es más honesto.
